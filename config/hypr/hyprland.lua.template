@@ -17,13 +17,13 @@ hl.on("hyprland.start", function()
 	hl.exec_cmd("~/my-rice/scripts/startup")
 end)
 
--- --- Monitor ---
-hl.monitor({
-    output = "eDP-1",
-    mode = "1920x1080@60.00800",
-    position = "auto",
-    scale = 1.33,
-})
+-- --- Monitors (edit with SUPER+M, see config/hypr/monitors.lua) ---
+require("monitors")
+
+-- Newly plugged-in monitors start blank; give them the current wallpaper.
+hl.on("monitor.added", function()
+	hl.exec_cmd("~/my-rice/scripts/wallpaper-sync")
+end)
 
 -- --- Look & feel (pulled from theme.conf) ---
 hl.config({
@@ -54,7 +54,7 @@ hl.window_rule({
         title = "^WiFi Menu$",
     },
     float = true,
-    size = { 700, 500 },
+    size = { 820, 560 },
     center = true,
 })
 
@@ -64,7 +64,7 @@ hl.window_rule({
         title = "^Bluetooth Menu$",
     },
     float = true,
-    size = { 700, 500 },
+    size = { 820, 560 },
     center = true,
 })
 
@@ -74,7 +74,17 @@ hl.window_rule({
         title = "^Sound Menu$",
     },
     float = true,
-    size = { 700, 500 },
+    size = { 820, 560 },
+    center = true,
+})
+
+hl.window_rule({
+    name = "monitor-menu",
+    match = {
+        title = "^Monitor Setup$",
+    },
+    float = true,
+    size = { 900, 600 },
     center = true,
 })
 

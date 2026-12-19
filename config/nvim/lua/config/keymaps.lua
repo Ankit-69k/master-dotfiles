@@ -3,6 +3,11 @@ vim.g.maplocalleader = " "
 
 local map = vim.keymap.set
 
+map("n", "<leader>t", function()
+	require("config.terminal").toggle()
+end, { desc = "Toggle terminal" })
+map("t", "<Esc><Esc>", "<C-\\><C-n>", { desc = "Leave terminal input mode" })
+
 -- Save
 map("n", "<leader>w", "<cmd>w<cr>", {
 	desc = "Save file",

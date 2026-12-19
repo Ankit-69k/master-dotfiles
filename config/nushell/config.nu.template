@@ -56,3 +56,38 @@ $env.config = {
 
 # Starship prompt
 source ~/.config/nushell/starship.nu
+
+# Run Claude with an isolated configuration directory for the Bleestack setup.
+def claude-bleestack [...args] {
+    with-env { CLAUDE_CONFIG_DIR: ($env.HOME | path join ".claude-bleestack") } {
+        ^claude ...$args
+    }
+}
+
+# Load .env file from current directory
+def --env dotenv [] {
+    if not (".env" | path exists) {
+        error make { msg: $"No .env file found in (pwd)" }
+    }
+
+    for line in (open .env | lines) {
+        let line = ($line | str trim)
+
+        if ($line | is-empty) {
+            continue
+        }
+
+        if ($line | str starts-with "#") {
+            continue
+        }
+
+        let parts = ($line | split row "=")
+
+        if ($parts | length) >= 2 {
+            let key = ($parts | first | str trim)
+            let value = ($parts | skip 1 | str join "=" | str trim)
+
+            load-env { $key: $value }
+        }
+    }
+}

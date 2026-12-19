@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Monitor setup TUI for Hyprland.
+
+Changes are applied live first and only written to config/hypr/monitors.lua
+once confirmed; otherwise the saved layout is restored.
+"""
+
+import curses
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+RICE = Path(__file__).resolve().parent.parent
+CONFIG = RICE / "config/hypr/monitors.lua"
+CONFIRM_SECONDS = 15
+ROTATIONS = ["normal", "90°", "180°", "270°"]
+ALIGNS = ["start", "center", "end"]
+
+HEADER = """\
+-- Monitor layout: written by scripts/monitor-menu (SUPER+M).
+-- One hl.monitor() per line; entries for unplugged monitors are kept.
+
+-- Any monitor without its own entry below
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+
+"""
+ENTRY = re.compile(r'^hl\.monitor\(\{ output = "((?:[^"\\]|\\.)+)"')
+
+
+# ---------------------------------------------------------------- model
+
+
+class Monitor:
+    def __init__(self, raw, names):
+        self.name = raw["name"]
+        self.desc = raw.get("description", "")
+        # Externals are remembered by identity, not by port, so a different
+        # screen on the same cable doesn't inherit this one's settings.
+        internal = self.name.startswith(("eDP", "LVDS", "DSI"))
+        self.key = self.name if internal or not self.desc else "desc:" + self.desc
+        self.enabled = not raw.get("disabled", False)
+
+        self.modes = []
+        for text in raw.get("availableModes", []):
+            m = re.match(r"(\d+)x(\d+)@([\d.]+)", text)
+            if m:
+                mode = (int(m[1]), int(m[2]), float(m[3]))
+                if mode not in self.modes:
+                    self.modes.append(mode)
+        w, h, hz = raw.get("width", 0), raw.get("height", 0), raw.get("refreshRate", 0)
+        near = [m for m in self.modes if m[:2] == (w, h) and abs(m[2] - hz) < 0.1]
+        if near:
+            self.mode = near[0]
+        elif w > 0 and h > 0:
+            self.mode = (w, h, round(hz, 2))
+            self.modes.insert(0, self.mode)
+        else:
+            self.mode = self.modes[0] if self.modes else (1920, 1080, 60.0)
+        if not self.modes:
+            self.modes = [self.mode]
+
+        self.transform = raw.get("transform", 0)
+        self.scale = raw.get("scale", 1) or 1
+        self.snap_scale()
+        self.x, self.y = raw.get("x", 0), raw.get("y", 0)
+        mirror = str(raw.get("mirrorOf", "none"))
+        self.mirror = None if mirror == "none" else names.get(mirror, mirror)
+
+    @property
+    def size(self):
+        """Size in layout (scaled, rotated) pixels."""
+        w, h = self.mode[:2]
+        if self.transform % 2:
+            w, h = h, w
+        return round(w / self.scale), round(h / self.scale)
+
+    @property
+    def placed(self):
+        return self.enabled and not self.mirror
+
+    def scales(self):
+        """Scales giving whole logical pixels; Hyprland rejects the others."""
+        w, h = self.mode[:2]
+        return [k / 120 for k in range(60, 361)
+                if w * 120 % k == 0 and h * 120 % k == 0]
+
+    def snap_scale(self):
+        self.scale = min(self.scales(), key=lambda s: abs(s - self.scale))
+
+    def lua(self):
+        out = f"output = {lua_str(self.key)}"
+        if not self.enabled:
+            return f"hl.monitor({{ {out}, disabled = true }})"
+        w, h, hz = self.mode
+        fields = [out, f'mode = "{w}x{h}@{hz:.2f}"',
+                  f'position = "{self.x}x{self.y}"', f"scale = {self.scale:.6g}",
+                  f"transform = {self.transform}"]
+        if self.mirror:
+            fields.append(f"mirror = {lua_str(self.mirror)}")
+        return f"hl.monitor({{ {', '.join(fields)} }})"
+
+
+def lua_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def bounds(mons):
+    return (min(m.x for m in mons), min(m.y for m in mons),
+            max(m.x + m.size[0] for m in mons), max(m.y + m.size[1] for m in mons))
+
+
+def side_of(mon, mons):
+    """Which side of all the other monitors this one is on, if any."""
+    others = [m for m in mons if m is not mon and m.placed]
+    if not others:
+        return None
+    x0, y0, x1, y1 = bounds(others)
+    w, h = mon.size
+    if mon.x + w <= x0:
+        return "left"
+    if mon.x >= x1:
+        return "right"
+    if mon.y + h <= y0:
+        return "above"
+    if mon.y >= y1:
+        return "below"
+    return None
+
+
+def place(mon, mons, side, align):
+    others = [m for m in mons if m is not mon and m.placed]
+    if others and mon.placed:
+        x0, y0, x1, y1 = bounds(others)
+        w, h = mon.size
+        along = {"start": lambda lo, hi, n: lo,
+                 "center": lambda lo, hi, n: (lo + hi - n) // 2,
+                 "end": lambda lo, hi, n: hi - n}[align]
+        if side in ("left", "right"):
+            mon.x = x0 - w if side == "left" else x1
+            mon.y = along(y0, y1, h)
+        else:
+            mon.y = y0 - h if side == "above" else y1
+            mon.x = along(x0, x1, w)
+    normalize(mons)
+
+
+def pack_row(mons):
+    x = 0
+    for m in sorted((m for m in mons if m.placed), key=lambda m: m.x):
+        m.x, m.y = x, 0
+        x += m.size[0]
+
+
+def normalize(mons):
+    """Keep the origin at 0x0: XWayland apps misbehave at negative positions."""
+    active = [m for m in mons if m.placed]
+    if active:
+        x0, y0 = bounds(active)[:2]
+        for m in active:
+            m.x -= x0
+            m.y -= y0
+
+
+# ------------------------------------------------------------- hyprland
+
+
+def hyprctl(*args):
+    r = subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=10)
+    if r.returncode:
+        raise RuntimeError((r.stdout + r.stderr).strip() or "hyprctl failed")
+    return r.stdout.strip()
+
+
+def load():
+    raw = json.loads(hyprctl("monitors", "all", "-j"))
+    names = {str(m["id"]): m["name"] for m in raw}
+    mons = [Monitor(m, names) for m in raw]
+    keys = [m.key for m in mons]
+    for m in mons:
+        if keys.count(m.key) > 1:  # identical screens without serials
+            m.key = m.name
+    return mons
+
+
+def apply(mons):
+    # Enable screens before disabling any, so one is always on.
+    ordered = sorted(mons, key=lambda m: not m.enabled)
+    out = hyprctl("eval", "\n".join(m.lua() for m in ordered))
+    if out != "ok":
+        raise RuntimeError(out)
+
+
+def sync_wallpaper():
+    subprocess.Popen([RICE / "scripts/wallpaper-sync"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def revert():
+    hyprctl("reload")
+    sync_wallpaper()
+
+
+def save(mons, path=CONFIG):
+    ours = {lua_str(k)[1:-1] for m in mons for k in (m.key, m.name)}
+    kept = []
+    if path.exists():
+        for line in path.read_text().splitlines():
+            m = ENTRY.match(line)
+            if m and m[1] not in ours:
+                kept.append(line)
+    tmp = path.with_suffix(".lua.tmp")
+    tmp.write_text(HEADER + "\n".join(kept + [m.lua() for m in mons]) + "\n")
+    tmp.replace(path)
+
+
+# ------------------------------------------------------------------- ui
+
+
+class App:
+    def __init__(self, scr):
+        self.scr = scr
+        curses.curs_set(0)
+        curses.use_default_colors()
+        for i, c in enumerate((curses.COLOR_MAGENTA, curses.COLOR_GREEN,
+                               curses.COLOR_YELLOW, curses.COLOR_RED), 1):
+            curses.init_pair(i, c, -1)
+        self.accent, self.good, self.warn, self.bad = map(curses.color_pair, range(1, 5))
+        self.align = "start"
+        self.sel = 0
+        self.status = ("", 0)
+        self.reload()
+
+    def reload(self):
+        self.mons = load()
+        self.saved = [m.lua() for m in self.mons]
+        self.sel = min(self.sel, len(self.mons) - 1)
+
+    @property
+    def mon(self):
+        return self.mons[self.sel]
+
+    @property
+    def dirty(self):
+        return [m.lua() for m in self.mons] != self.saved
+
+    def put(self, y, x, text, attr=0):
+        h, w = self.scr.getmaxyx()
+        if 0 <= y < h and 0 <= x < w - 1:
+            try:
+                self.scr.addnstr(y, x, text, w - x - 1, attr)
+            except curses.error:
+                pass
+
+    def draw(self):
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        self.put(0, 2, "Monitor Setup", curses.A_BOLD | self.accent)
+        if self.dirty:
+            self.put(0, 17, "● unapplied changes", self.warn)
+
+        m = self.mon
+        info = [("Monitor", f"{m.name}  {m.desc}"),
+                ("State", "off" if not m.enabled else
+                 f"mirrors {m.mirror}" if m.mirror else "on"),
+                ("Mode", f"{m.mode[0]}x{m.mode[1]} @ {m.mode[2]:.2f} Hz"
+                         f"   ({m.modes.index(m.mode) + 1}/{len(m.modes)})"),
+                ("Scale", f"{m.scale:.4g}   (looks like {m.size[0]}x{m.size[1]})"),
+                ("Rotation", ROTATIONS[m.transform] if m.transform < 4
+                 else f"flipped {ROTATIONS[m.transform - 4]}"),
+                ("Position", f"{m.x}, {m.y}   align: {self.align}")]
+        keys = ["Tab select    ←↓↑→ place on that side    a align",
+                "r/R resolution    s/S scale    o rotate    e on/off    m mirror",
+                "Enter apply    u undo    q quit"]
+
+        top = h - len(info) - len(keys) - 4
+        self.draw_layout(2, 2, top - 3, w - 4)
+        for i, (k, v) in enumerate(info):
+            self.put(top + i, 2, f"{k:<10}", curses.A_DIM)
+            self.put(top + i, 12, v, curses.A_BOLD if i == 0 else 0)
+        for i, k in enumerate(keys):
+            self.put(top + len(info) + 1 + i, 2, k, curses.A_DIM)
+        self.put(h - 1, 2, *self.status)
+        self.scr.refresh()
+
+    def draw_layout(self, top, left, height, width):
+        off = [m for m in self.mons if not m.placed]
+        if off:
+            x = left
+            for m in off:
+                text = f"[{m.name}: {'mirror' if m.enabled else 'off'}]"
+                self.put(top + height - 1, x, text,
+                         self.accent | curses.A_BOLD if m is self.mon else curses.A_DIM)
+                x += len(text) + 1
+            height -= 2
+        active = [m for m in self.mons if m.placed]
+        if not active or height < 3:
+            return
+        x0, y0, x1, y1 = bounds(active)
+        # A terminal cell is roughly twice as tall as it is wide.
+        k = min(width / (x1 - x0), height * 2 / (y1 - y0))
+        ox = left + int((width - (x1 - x0) * k) / 2)
+        oy = top + int((height - (y1 - y0) * k / 2) / 2)
+        for m in sorted(active, key=lambda m: m is self.mon):
+            l, r = ox + round((m.x - x0) * k), ox + round((m.x + m.size[0] - x0) * k)
+            t = oy + round((m.y - y0) * k / 2)
+            b = oy + round((m.y + m.size[1] - y0) * k / 2)
+            cw, ch = max(r - l, 4), max(b - t, 3)
+            attr = self.accent | curses.A_BOLD if m is self.mon else curses.A_DIM
+            self.put(t, l, "╭" + "─" * (cw - 2) + "╮", attr)
+            for y in range(t + 1, t + ch - 1):
+                self.put(y, l, "│" + " " * (cw - 2) + "│", attr)
+            self.put(t + ch - 1, l, "╰" + "─" * (cw - 2) + "╯", attr)
+            labels = [m.name, f"{m.mode[0]}x{m.mode[1]}"][:ch - 2]
+            for i, text in enumerate(labels):
+                text = text[:cw - 2]
+                self.put(t + (ch - len(labels)) // 2 + i,
+                         l + (cw - len(text)) // 2, text, attr)
+
+    def edit(self, change):
+        """Change the selected monitor, keeping it on the side it was on."""
+        side = side_of(self.mon, self.mons) if self.mon.placed else "right"
+        change(self.mon)
+        if not any(m.placed for m in self.mons):
+            return
+        if side and self.mon.placed:
+            place(self.mon, self.mons, side, self.align)
+        elif self.mon.placed:
+            pack_row(self.mons)
+        else:
+            normalize(self.mons)
+
+    def set_mode(self, step):
+        def change(m):
+            m.mode = m.modes[(m.modes.index(m.mode) + step) % len(m.modes)]
+            m.snap_scale()
+        self.edit(change)
+
+    def set_scale(self, step):
+        def change(m):
+            s = m.scales()
+            m.scale = s[max(0, min(len(s) - 1, s.index(m.scale) + step))]
+        self.edit(change)
+
+    def set_rotation(self):
+        def change(m):
+            m.transform = m.transform // 4 * 4 + (m.transform + 1) % 4
+        self.edit(change)
+
+    def toggle(self):
+        m = self.mon
+        if m.enabled and not any(o.placed for o in self.mons if o is not m):
+            self.status = ("At least one monitor has to stay on.", self.bad)
+            return
+        if m.enabled:
+            for o in self.mons:
+                if o.mirror == m.name:
+                    self.status = (f"{o.name} mirrors this monitor.", self.bad)
+                    return
+        self.edit(lambda m: setattr(m, "enabled", not m.enabled))
+        if not m.enabled and m.key == m.name:
+            self.status = ("Turn this back on before unplugging the other monitor.",
+                           self.warn)
+
+    def set_mirror(self):
+        m = self.mon
+        if not m.enabled:
+            return
+        if any(o.mirror == m.name for o in self.mons):
+            self.status = ("Another monitor already mirrors this one.", self.bad)
+            return
+        choices = [None] + [o.name for o in self.mons if o is not m and o.placed]
+        i = choices.index(m.mirror) if m.mirror in choices else 0
+        self.edit(lambda m: setattr(m, "mirror", choices[(i + 1) % len(choices)]))
+
+    def apply(self):
+        keep = False
+        try:
+            apply(self.mons)
+            sync_wallpaper()
+            keep = self.confirm()
+            if keep:
+                save(self.mons)
+                hyprctl("reload")
+                sync_wallpaper()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            keep = False
+            self.status = (f"Failed: {e}".replace("\n", " "), self.bad)
+        finally:
+            if not keep:
+                revert()
+        if keep:
+            self.saved = [m.lua() for m in self.mons]
+            self.status = ("✓ Saved.", self.good)
+        elif not self.status[0]:
+            self.status = ("Reverted. Your edits are still here; u discards them.",
+                           self.warn)
+
+    def confirm(self):
+        end = time.monotonic() + CONFIRM_SECONDS
+        curses.flushinp()
+        self.scr.timeout(200)
+        try:
+            while (left := end - time.monotonic()) > 0:
+                self.status = (f"Keep this layout?  y / n   (reverting in {int(left) + 1}s)",
+                               self.warn | curses.A_BOLD)
+                self.draw()
+                key = self.scr.getch()
+                if key in (ord("y"), ord("Y")):
+                    return True
+                if key in (ord("n"), ord("N"), 27):
+                    break
+            return False
+        finally:
+            self.status = ("", 0)
+            self.scr.timeout(-1)
+
+    def run(self):
+        sides = {curses.KEY_LEFT: "left", curses.KEY_RIGHT: "right",
+                 curses.KEY_UP: "above", curses.KEY_DOWN: "below",
+                 ord("h"): "left", ord("l"): "right",
+                 ord("k"): "above", ord("j"): "below"}
+        actions = {ord("r"): lambda: self.set_mode(1), ord("R"): lambda: self.set_mode(-1),
+                   ord("s"): lambda: self.set_scale(1), ord("S"): lambda: self.set_scale(-1),
+                   ord("o"): self.set_rotation, ord("e"): self.toggle,
+                   ord("m"): self.set_mirror, ord("u"): self.reload,
+                   10: self.apply, curses.KEY_ENTER: self.apply}
+        while True:
+            self.draw()
+            key = self.scr.getch()
+            if key == curses.KEY_RESIZE:
+                continue
+            self.status = ("", 0)
+            if key in (ord("q"), 27):
+                return
+            if key == 9:
+                self.sel = (self.sel + 1) % len(self.mons)
+            elif key in sides:
+                if sum(m.placed for m in self.mons) < 2 or not self.mon.placed:
+                    self.status = ("Nothing to place it next to.", self.warn)
+                else:
+                    place(self.mon, self.mons, sides[key], self.align)
+            elif key == ord("a"):
+                self.align = ALIGNS[(ALIGNS.index(self.align) + 1) % 3]
+                side = side_of(self.mon, self.mons) if self.mon.placed else None
+                if side:
+                    place(self.mon, self.mons, side, self.align)
+            elif key in actions:
+                actions[key]()
+
+
+if __name__ == "__main__":
+    try:
+        curses.set_escdelay(25)
+        curses.wrapper(lambda scr: App(scr).run())
+    except KeyboardInterrupt:
+        pass
+    except (RuntimeError, OSError) as e:
+        sys.exit(f"monitor-menu: {e}")

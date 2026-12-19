@@ -11,30 +11,26 @@ $env.PATH = (
     $env.PATH
     | prepend $"($env.HOME)/.local/bin"
     | prepend $"($env.HOME)/my-rice/scripts"
+    | prepend $"($env.HOME)/go/bin"
 )
 
 # fnm
-let fnm_dir = $"($env.HOME)/.local/share/fnm"
-$env.PATH = ($env.PATH | prepend $fnm_dir)
+$env.PATH = ($env.PATH | prepend $"($env.HOME)/.local/share/fnm")
 
-if (which fnm | is-not-empty) {
-    let fnm_env = (fnm env --shell bash)
-
-    $fnm_env
-    | lines
-    | where { |line| $line | str starts-with "export FNM_" }
-    | each { |line|
-        let assignment = ($line | str replace "export " "")
-        let parts = ($assignment | split row "=")
-        let name = ($parts | first)
-        let value = ($parts | skip 1 | str join "=" | str trim --char '"')
-        load-env { $name: $value }
-    }
-
-    if "FNM_MULTISHELL_PATH" in $env {
-        $env.PATH = (
-            $env.PATH
-            | prepend $"($env.FNM_MULTISHELL_PATH)/bin"
-        )
-    }
+load-env (
+fnm env --shell bash
+| lines
+| str replace 'export ' ''
+| str replace -a '"' ''
+| split column "="
+| rename name value
+| where name != "FNM_ARCH" and name != "PATH"
+| reduce --fold {} {|it, acc|
+$acc | upsert $it.name $it.value
 }
+)
+
+$env.PATH = (
+$env.PATH
+| prepend $"($env.FNM_MULTISHELL_PATH)/bin"
+)

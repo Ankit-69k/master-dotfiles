@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+
+# Wi-Fi / Bluetooth / sound menu: rice-menu [wifi|bluetooth|sound]
+# Builds tools/rice-menu on first use and whenever its source changed.
+
+set -euo pipefail
+
+RICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export RICE_DIR
+SRC="$RICE_DIR/tools/rice-menu"
+BIN="$SRC/target/release/rice-menu"
+
+if [[ ! -x "$BIN" || -n "$(find "$SRC/src" "$SRC/Cargo.toml" "$SRC/Cargo.lock" -newer "$BIN" -print -quit)" ]]; then
+  echo "Building the menu (only needed after an update)..."
+  if ! cargo build --release --locked --manifest-path "$SRC/Cargo.toml"; then
+    echo
+    read -rp "Build failed. Is Rust installed (sudo pacman -S rust)? Press Enter to close." || true
+    exit 1
+  fi
+fi
+
+exec "$BIN" "$@"

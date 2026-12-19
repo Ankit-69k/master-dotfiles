@@ -73,6 +73,11 @@ ln -sfn \
   "$RICE_DIR/generated/current/keybinds.lua" \
   "$CONFIG/hypr/keybinds.lua"
 
+# Not themed, and edited in place by scripts/monitor-menu.
+ln -sfn \
+  "$RICE_DIR/config/hypr/monitors.lua" \
+  "$CONFIG/hypr/monitors.lua"
+
 ln -sfn \
   "$RICE_DIR/generated/current/hyprpaper.conf" \
   "$CONFIG/hypr/hyprpaper.conf"

@@ -1,5 +1,17 @@
 local group = vim.api.nvim_create_augroup("RiceEditing", { clear = true })
 
+vim.api.nvim_create_autocmd({ "TermOpen", "BufWinEnter" }, {
+	group = group,
+	callback = function()
+		if vim.bo.buftype == "terminal" then
+			vim.wo.number = false
+			vim.wo.relativenumber = false
+			vim.wo.signcolumn = "no"
+			vim.wo.cursorline = false
+		end
+	end,
+})
+
 vim.api.nvim_create_autocmd("TextYankPost", {
 	group = group,
 	callback = function()

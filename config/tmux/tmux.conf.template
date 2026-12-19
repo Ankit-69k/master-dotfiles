@@ -12,12 +12,18 @@ set -g base-index 1
 setw -g pane-base-index 1
 set -g renumber-windows on
 
-# Mouse
+# Mouse and scrollback
 set -g mouse on
+set -g history-limit 50000
+setw -g mode-keys vi
+bind v copy-mode
 
 # True color
 set -g default-terminal "tmux-256color"
 set -as terminal-features ",xterm-256color:RGB"
+
+# Start every tmux window and pane in Nushell
+set -g default-shell "/usr/bin/nu"
 
 # Faster escape
 set -sg escape-time 10
@@ -29,8 +35,14 @@ bind k select-pane -U
 bind l select-pane -R
 
 # Split panes
-bind | split-window -h
-bind - split-window -v
+bind | split-window -h -c "#{pane_current_path}"
+bind - split-window -v -c "#{pane_current_path}"
+
+# After the prefix, repeat H/J/K/L to resize panes
+bind -r H resize-pane -L 5
+bind -r J resize-pane -D 5
+bind -r K resize-pane -U 5
+bind -r L resize-pane -R 5
 
 # Keep current directory
 bind c new-window -c "#{pane_current_path}"
@@ -44,30 +56,31 @@ bind r source-file ~/.config/tmux/tmux.conf \; display-message "tmux config relo
 set -g status-position bottom
 set -g status-interval 1
 
-# Window names
+# Window names (manual names are preserved)
+setw -g allow-rename off
 setw -g automatic-rename on
 setw -g automatic-rename-format '#{b:pane_current_path}'
 
-# Don't destroy tmux when last session closes
+# Switch to another session if the attached session is destroyed
 set -g detach-on-destroy off
 
 # ─────────────────────────────────────
 # Theme
 # ─────────────────────────────────────
 
-set -g status-style "bg={{background}},fg={{foreground}}"
-set -g window-status-style "bg={{background}},fg={{foreground}}"
-set -g window-status-current-style "bg={{accent}},fg={{background}},bold"
-set -g pane-border-style "fg={{background_alt}}"
-set -g pane-active-border-style "fg={{accent}}"
+set -g status-style "bg=#{{background}},fg=#{{foreground}}"
+set -g window-status-style "bg=#{{background}},fg=#{{foreground}}"
+set -g window-status-current-style "bg=#{{accent}},fg=#{{background}},bold"
+set -g pane-border-style "fg=#{{background_alt}}"
+set -g pane-active-border-style "fg=#{{accent}}"
 
-set -g message-style "bg={{accent}},fg={{background}}"
+set -g message-style "bg=#{{accent}},fg=#{{background}}"
 
 set -g status-left-length 30
 set -g status-left "#[bold] #S "
 
 set -g status-right-length 50
-set -g status-right "#[fg={{foreground}}] %H:%M  %d-%m-%Y "
+set -g status-right "#[fg=#{{foreground}}] %H:%M  %d-%m-%Y "
 
 setw -g window-status-format " #I:#W "
 setw -g window-status-current-format " #I:#W "
