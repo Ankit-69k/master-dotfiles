@@ -1,0 +1,7 @@
+# install.sh --nvidia (GTX 16xx and newer, alongside Intel graphics)
+linux-headers
+nvidia-open-dkms
+nvidia-utils
+nvidia-prime
+libva-nvidia-driver
+vulkan-intel

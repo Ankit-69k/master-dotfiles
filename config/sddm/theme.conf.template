@@ -1,0 +1,9 @@
+[General]
+wallpaper=background
+background=#{{background}}
+foreground=#{{foreground}}
+muted=#{{foreground_alt}}
+accent=#{{accent}}
+error=#{{red}}
+font={{font}}
+radius={{border_radius}}

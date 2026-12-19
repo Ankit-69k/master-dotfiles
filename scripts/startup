@@ -41,3 +41,11 @@ fi
 # ─────────────────────────────────────
 
 wl-paste --type text --watch cliphist store &
+
+# ─────────────────────────────────────
+# Lock when idle and before sleep
+# ─────────────────────────────────────
+
+if ! pgrep -x hypridle >/dev/null; then
+  hypridle -c "$RICE/config/hypr/hypridle.conf" >/tmp/hypridle.log 2>&1 &
+fi

@@ -5,7 +5,7 @@ return {
 
     default_prog = { "/usr/bin/nu" },
 
-    color_scheme = "{{wezterm_theme}}",
+    color_scheme = "TokyoNight",
 
     enable_tab_bar = false,
 

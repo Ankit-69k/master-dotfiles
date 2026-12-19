@@ -1,0 +1,23 @@
+# install.sh --apps: optional extras, not needed by the rice. Edit freely.
+bat
+docker
+docker-buildx
+docker-compose
+eza
+fastfetch
+fzf
+github-cli
+lazygit
+loupe
+mpv
+obs-studio
+obsidian
+pavucontrol
+playerctl
+postgresql
+telegram-desktop
+ufw
+uv
+vlc
+yazi
+zoxide

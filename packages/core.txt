@@ -1,0 +1,62 @@
+# Everything my-rice needs, from the official Arch repos.
+# Desktop
+hyprland
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+hyprpolkitagent
+waybar
+rofi
+swaync
+awww
+hyprlock
+hypridle
+libnotify
+# Login screen (sddm needs Xorg for its greeter)
+sddm
+xorg-server
+qt6-declarative
+# Terminals, shell, editor
+ghostty
+wezterm
+nushell
+starship
+tmux
+neovim
+tree-sitter-cli
+ripgrep
+fd
+fnm
+npm
+unzip
+less
+# Used by scripts/
+git
+base-devel
+rust
+curl
+jq
+imagemagick
+wl-clipboard
+cliphist
+grim
+slurp
+wf-recorder
+brightnessctl
+bottom
+btop
+# Network, bluetooth, sound
+networkmanager
+bluez
+bluez-utils
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+libpulse
+# Fonts
+ttf-jetbrains-mono-nerd
+noto-fonts
+noto-fonts-emoji
+# Apps bound to keys
+nemo
+chromium

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+
+# Lock the screen with the active theme and wallpaper (SUPER+L, idle, sleep).
+# Nothing here may stop hyprlock from starting, so failures fall back to a
+# plain themed background.
+
+RICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CACHE="$HOME/.cache/my-rice"
+CONFIG="$RICE_DIR/generated/current/hyprlock.conf"
+
+pgrep -x hyprlock >/dev/null && exit 0
+mkdir -p "$CACHE"
+
+background=""
+wallpaper="$(cat "$RICE_DIR/generated/ACTIVE_WALLPAPER" 2>/dev/null)"
+if [[ -f "$wallpaper" ]]; then
+  case "${wallpaper,,}" in
+  *.png | *.jpg | *.jpeg | *.webp)
+    background="$wallpaper"
+    ;;
+  *.gif)
+    # hyprlock can't show GIFs; use the first frame.
+    frame="$CACHE/lock-frame.png"
+    if [[ "$(cat "$frame.source" 2>/dev/null)" != "$wallpaper" || ! -f "$frame" ]]; then
+      timeout 5 magick "${wallpaper}[0]" "$frame" 2>/dev/null &&
+        printf '%s\n' "$wallpaper" >"$frame.source"
+    fi
+    [[ -f "$frame" ]] && background="$frame"
+    ;;
+  esac
+fi
+printf '$wallpaper = %s\n' "$background" >"$CACHE/lock-background.conf"
+
+if [[ -f "$CONFIG" ]]; then
+  exec hyprlock --config "$CONFIG"
+fi
+exec hyprlock

@@ -1,0 +1,4 @@
+# Built from the AUR with yay. Read each PKGBUILD when yay offers to show it.
+wlogout
+mpvpaper
+zen-browser-bin
